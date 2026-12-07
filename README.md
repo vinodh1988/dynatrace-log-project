@@ -39,3 +39,31 @@ The public-facing lab service binds to loopback. Its health endpoint is `http://
    ```
 
 4. Open Dynatrace **Logs** and follow [the exercise](LAB.md). Upload a run once to avoid duplicate counts. Replay the traffic if the data has aged out of the 30-minute search window.
+
+## Run recurring incidents
+
+```bash
+docker compose --profile continuous up --build --wait
+docker compose logs -f continuous-traffic tracking-api
+```
+
+The service generates one request at a time, cycling through baseline, a stale-data incident, carrier latency, carrier outage, and recovery. By default it pauses two seconds between requests and sends 12 requests in each phase. Use `TRAFFIC_INTERVAL_SECONDS`, `TRAFFIC_REQUESTS_PER_PHASE`, or `TRAFFIC_ROUNDS` to change the load. The default of zero rounds runs until stopped. Use `docker compose --profile continuous down` to stop the stack.
+
+Logs include `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, and `FATAL`, plus request IDs, trace IDs, span IDs, and durations. The simulated `FATAL` event means the carrier circuit is open. The service remains available for other traffic. See [alert scenarios and DQL](ALERTS.md).
+
+## View distributed traces
+
+The services propagate W3C trace context. The bundled OpenTelemetry Collector receives OTLP/HTTP and prints spans:
+
+```bash
+docker compose logs -f otel-collector
+```
+
+For Dynatrace, set these environment variables **before** starting Compose:
+
+| Variable | Value |
+|---|---|
+| `LAB_OTLP_TRACES_ENDPOINT` | `https://YOUR_ENVIRONMENT_ID.live.dynatrace.com/api/v2/otlp/v1/traces` |
+| `LAB_OTLP_TRACES_HEADERS` | `Authorization=Api-Token%20YOUR_TOKEN` for a Classic token with `openTelemetryTrace.ingest`, or `Authorization=Bearer%20YOUR_TOKEN` for a platform token with `openpipeline:traces:ingest` |
+
+Percent-encode the header value if needed. These settings route traces directly to Dynatrace instead of the local Collector. JSON logs still go to stdout. Use the optional uploader above to send a selected run's logs. Keep tokens in your shell environment. [Dynatrace OTLP trace ingest API](https://docs.dynatrace.com/docs/dynatrace-api/environment-api/opentelemetry/post-traces)

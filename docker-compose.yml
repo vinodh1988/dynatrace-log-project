@@ -5,6 +5,9 @@ x-runtime: &runtime
   image: dynatrace-log-project:local
   init: true
   read_only: true
+  environment: &trace-env
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${LAB_OTLP_TRACES_ENDPOINT:-http://otel-collector:4318/v1/traces}
+    OTEL_EXPORTER_OTLP_TRACES_HEADERS: ${LAB_OTLP_TRACES_HEADERS:-}
   healthcheck:
     test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=2).close()"]
     interval: 2s
@@ -17,9 +20,23 @@ x-runtime: &runtime
       max-file: "2"
 
 services:
+  otel-collector:
+    image: otel/opentelemetry-collector:0.166.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./otel-collector.yml:/etc/otelcol/config.yaml:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
   carrier-adapter:
     <<: *runtime
     command: ["carrier-adapter"]
+    depends_on:
+      otel-collector:
+        condition: service_started
 
   tracking-service:
     <<: *runtime
@@ -43,6 +60,21 @@ services:
     healthcheck:
       disable: true
     profiles: ["exercise"]
+    depends_on:
+      tracking-api:
+        condition: service_healthy
+
+  continuous-traffic:
+    <<: *runtime
+    command: ["continuous-traffic"]
+    healthcheck:
+      disable: true
+    profiles: ["continuous"]
+    environment:
+      <<: *trace-env
+      TRAFFIC_INTERVAL_SECONDS: ${TRAFFIC_INTERVAL_SECONDS:-2}
+      TRAFFIC_REQUESTS_PER_PHASE: ${TRAFFIC_REQUESTS_PER_PHASE:-12}
+      TRAFFIC_ROUNDS: ${TRAFFIC_ROUNDS:-0}
     depends_on:
       tracking-api:
         condition: service_healthy

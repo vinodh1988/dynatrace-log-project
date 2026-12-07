@@ -7,7 +7,7 @@ import re
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from app import LAB
+from lab import LAB
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -31,8 +31,8 @@ def main():
                 continue
             if isinstance(event, dict) and event.get("lab") == LAB and event.get("run_id") == args.run_id:
                 records.append(event)
-                if len(records) > 200:
-                    parser.error("Refusing to send more than 200 records for one run.")
+                if len(records) > 500:
+                    parser.error("Refusing to send more than 500 records for one run.")
     if not records:
         parser.error("No matching lab records.")
     if args.dry_run:
