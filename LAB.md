@@ -1,47 +1,47 @@
-# Exercise · Follow a checkout failure
+# Exercise · Why did the parcel stop moving?
 
 **Time:** 20 minutes
 
-A spike in checkout failures was reported. Use the logs to locate the spike, identify which service generated the first error, and determine what the gateway returned.
+Customers report that parcel tracking shows an outdated status. The API health check passes. Use the logs to determine which carrier was affected and whether the problem stopped after recovery.
 
-## 1. Find the incident window
+## 1. Measure the user-visible impact
 
-After exporting and ingesting a run, replace `YOUR_RUN_ID` with the identifier printed by the traffic command. Count the observable checkout failures at the gateway once per request.
+Replace `YOUR_RUN_ID` with the identifier printed by the traffic command. Count fresh and stale responses across the three windows.
 
 ```dql
 fetch logs, from: -30m
-| filter lab == "checkout-timeout-lab" and run_id == "YOUR_RUN_ID"
-| filter service == "gateway" and contains(content, "error_code=PAYMENT_TIMEOUT")
-| summarize failures = count(), by: { window = bin(timestamp, 5m) }
-| sort window asc
+| filter lab == "parcel-tracking-lab" and run_id == "YOUR_RUN_ID"
+| filter service == "tracking-api" and event == "tracking_response"
+| summarize responses = count(), by: { phase, carrier, freshness }
+| sort phase, carrier, freshness
 ```
 
-## 2. Trace one request
+## 2. Follow one stale response across services
 
-Find a failed gateway entry and copy its `request_id`. Then look for the same ID in all three services.
+Find a tracking API log with `freshness == "stale"` and copy its `request_id`.
 
 ```dql
 fetch logs, from: -30m
-| filter lab == "checkout-timeout-lab" and run_id == "YOUR_RUN_ID"
+| filter lab == "parcel-tracking-lab" and run_id == "YOUR_RUN_ID"
 | filter request_id == "YOUR_REQUEST_ID"
 | fields timestamp, service, phase, event, loglevel, content
 | sort timestamp asc
 ```
 
-## 3. Compare competing patterns
+## 3. Compare recurring patterns
 
-Count error codes by service and phase. Explain whether optional cache misses track the failures.
+Group by carrier status code and error code. Check which patterns appear during baseline or recovery as well.
 
 ```dql
 fetch logs, from: -30m
-| filter lab == "checkout-timeout-lab" and run_id == "YOUR_RUN_ID"
+| filter lab == "parcel-tracking-lab" and run_id == "YOUR_RUN_ID"
 | filter isNotNull(error_code)
-| summarize entries = count(), by: { phase, service, error_code }
+| summarize entries = count(), by: { phase, service, carrier_code, error_code }
 | sort entries desc
 ```
 
-## 4. Report your finding
+## 4. Explain the incident
 
-Write three lines identifying the incident window, the first failing service, and the client-facing status. Cite one request ID.
+Write three lines with the affected carrier, the count of stale responses, and the reason clients still saw HTTP 200. Include one request ID as evidence.
 
-**Instructor check.** There are 12 successful baseline requests, 16 successes and 8 failures during the incident, and 12 successful recovery requests. Each failed request starts with a payments `provider_timeout` (504), then checkout records `payment_failed` (504), and the gateway returns 503. Optional cache warnings occur independently. Counting all timeout log entries gives 24 because each failed request generates three, so use the gateway view for impact.
+**Instructor check.** All 48 API responses are HTTP 200. Eight Northline requests in the incident window carry stale data: the adapter rejects the new `AT_DEPOT_V2` carrier status, the tracking service returns a cached parcel status, and the API returns that stale status successfully. Optional location warnings occur independently. All baseline and recovery responses are fresh.

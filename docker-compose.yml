@@ -17,24 +17,24 @@ x-runtime: &runtime
       max-file: "2"
 
 services:
-  payments:
+  carrier-adapter:
     <<: *runtime
-    command: ["payments"]
+    command: ["carrier-adapter"]
 
-  checkout:
+  tracking-service:
     <<: *runtime
-    command: ["checkout"]
+    command: ["tracking-service"]
     depends_on:
-      payments:
+      carrier-adapter:
         condition: service_healthy
 
-  gateway:
+  tracking-api:
     <<: *runtime
-    command: ["gateway"]
+    command: ["tracking-api"]
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
-      checkout:
+      tracking-service:
         condition: service_healthy
 
   traffic:
@@ -44,5 +44,5 @@ services:
       disable: true
     profiles: ["exercise"]
     depends_on:
-      gateway:
+      tracking-api:
         condition: service_healthy

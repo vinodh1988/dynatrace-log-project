@@ -1,4 +1,4 @@
-"""HTTP microservices and traffic replay for the checkout log-analysis lab."""
+"""Parcel tracking microservices and deterministic incident replay."""
 import argparse
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -11,45 +11,50 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 
-LAB = "checkout-timeout-lab"
+LAB = "parcel-tracking-lab"
 PHASES = (("baseline", 12), ("incident", 24), ("recovery", 12))
+SERVICE_OFFSETS = {"carrier-adapter": 0, "tracking-service": 30, "tracking-api": 60}
+HEADERS = ("X-Lab-Time", "X-Lab-Phase", "X-Lab-Run", "X-Request-Id", "X-Lab-Index")
 
 
 def utc_text(timestamp):
     return timestamp.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def parse_time(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
 def request(url, headers):
     try:
         with urlopen(Request(url, headers=headers, method="POST"), timeout=3) as response:
-            return response.status
+            return response.status, json.load(response)
     except HTTPError as error:
         error.close()
-        return error.code
-    except OSError:
-        return 502
+        return error.code, {}
+    except (OSError, ValueError):
+        return 502, {}
 
 
-def log(service, headers, event, status, level="INFO", error_code=None):
-    offset_ms = {"payments": 0, "checkout": 30, "gateway": 60}[service]
-    event_time = datetime.fromisoformat(headers["X-Lab-Time"].replace("Z", "+00:00")) + timedelta(milliseconds=offset_ms)
+def log(role, headers, event, status, **details):
+    event_time = parse_time(headers["X-Lab-Time"]) + timedelta(milliseconds=SERVICE_OFFSETS[role])
     entry = {
         "lab": LAB,
         "timestamp": utc_text(event_time),
-        "loglevel": level,
-        "service": service,
+        "loglevel": details.pop("loglevel", "INFO"),
+        "service": role,
         "phase": headers["X-Lab-Phase"],
         "run_id": headers["X-Lab-Run"],
         "request_id": headers["X-Request-Id"],
-        "route": "/checkout",
+        "route": "/track",
         "event": event,
         "status": status,
+        **details,
     }
-    if error_code:
-        entry["error_code"] = error_code
     entry["content"] = " ".join(
         f"{field}={entry[field]}"
-        for field in ("service", "event", "request_id", "phase", "status", "error_code")
+        for field in ("service", "event", "request_id", "phase", "status", "freshness",
+                      "carrier", "carrier_code", "error_code")
         if field in entry
     )
     print(json.dumps(entry, separators=(",", ":")), flush=True)
@@ -59,8 +64,8 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def send_result(self, status):
-        body = json.dumps({"status": status}).encode()
+    def send_result(self, status, **fields):
+        body = json.dumps(fields).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -72,48 +77,57 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         role = self.server.role
-        if self.path != ("/authorize" if role == "payments" else "/checkout"):
+        path = "/carrier-status" if role == "carrier-adapter" else "/track"
+        if self.path != path:
             return self.send_result(404)
-        fields = ("X-Lab-Time", "X-Lab-Phase", "X-Lab-Run", "X-Request-Id", "X-Lab-Index")
-        headers = {field: self.headers.get(field) for field in fields}
+        headers = {field: self.headers.get(field) for field in HEADERS}
         if not all(headers.values()) or headers["X-Lab-Phase"] not in dict(PHASES):
             return self.send_result(400)
         try:
             index = int(headers["X-Lab-Index"])
-            timestamp = datetime.fromisoformat(headers["X-Lab-Time"].replace("Z", "+00:00"))
+            timestamp = parse_time(headers["X-Lab-Time"])
             if timestamp.utcoffset() != timedelta(0):
                 return self.send_result(400)
         except ValueError:
             return self.send_result(400)
 
-        if role == "payments":
-            timed_out = headers["X-Lab-Phase"] == "incident" and index % 3 == 0
-            if timed_out:
-                log(role, headers, "provider_timeout", 504, "ERROR", "PAYMENT_TIMEOUT")
-                return self.send_result(504)
-            log(role, headers, "payment_authorized", 200)
-            return self.send_result(200)
+        carrier = "northline" if index % 3 == 0 else "coastpost"
+        if role == "carrier-adapter":
+            if carrier == "northline" and headers["X-Lab-Phase"] == "incident":
+                log(role, headers, "status_mapping_failed", 422, carrier=carrier,
+                    carrier_code="AT_DEPOT_V2", loglevel="ERROR", error_code="UNKNOWN_CARRIER_STATUS")
+                return self.send_result(422)
+            log(role, headers, "status_mapped", 200, carrier=carrier, carrier_code="IN_TRANSIT")
+            return self.send_result(200, parcel_status="in_transit", freshness="fresh")
 
-        status = request(self.server.upstream, headers)
-        if role == "checkout" and index % 11 == 0:
-            log(role, headers, "optional_cache_miss", status, "WARN", "CACHE_MISS")
+        status, body = request(self.server.upstream, headers)
+        if role == "tracking-service":
+            if index % 11 == 0:
+                log(role, headers, "optional_location_missing", status, loglevel="WARN",
+                    error_code="LOCATION_METADATA_MISSING")
+            if status == 422:
+                log(role, headers, "cached_status_used", 200, carrier=carrier, freshness="stale",
+                    loglevel="WARN", error_code="STALE_STATUS_FALLBACK")
+                return self.send_result(200, parcel_status="label_created", freshness="stale")
         if status == 200:
-            log(role, headers, "checkout_completed" if role == "checkout" else "response_sent", 200)
-            return self.send_result(200)
-        if status == 504:
-            event = "payment_failed" if role == "checkout" else "request_failed"
-            outward_status = 504 if role == "checkout" else 503
-            log(role, headers, event, outward_status, "ERROR", "PAYMENT_TIMEOUT")
-            return self.send_result(outward_status)
-        log(role, headers, "upstream_unavailable", 502, "ERROR", "UPSTREAM_UNAVAILABLE")
+            freshness = body["freshness"]
+            event = "tracking_response" if role == "tracking-api" else "status_refreshed"
+            log(role, headers, event, 200, carrier=carrier, freshness=freshness)
+            return self.send_result(200, **body)
+
+        log(role, headers, "upstream_unavailable", 502, carrier=carrier, loglevel="ERROR",
+            error_code="UPSTREAM_UNAVAILABLE")
         return self.send_result(502)
 
 
 def serve(role):
-    defaults = {"gateway": "http://checkout:8080/checkout", "checkout": "http://payments:8080/authorize"}
+    upstreams = {
+        "tracking-api": "http://tracking-service:8080/track",
+        "tracking-service": "http://carrier-adapter:8080/carrier-status",
+    }
     server = ThreadingHTTPServer(("0.0.0.0", int(os.getenv("PORT", "8080"))), Handler)
     server.role = role
-    server.upstream = os.getenv("UPSTREAM_URL", defaults.get(role, ""))
+    server.upstream = os.getenv("UPSTREAM_URL", upstreams.get(role, ""))
     server.serve_forever()
 
 
@@ -122,30 +136,33 @@ def replay():
     now = datetime.now(timezone.utc)
     boundary = now.replace(minute=(now.minute // 5) * 5, second=0, microsecond=0)
     start = boundary - timedelta(minutes=15)
-    all_results = {}
+    results = {}
     for phase_number, (phase, total) in enumerate(PHASES):
-        results = Counter()
+        counts = Counter()
         for i in range(1, total + 1):
             stamp = start + timedelta(minutes=5 * phase_number, seconds=i * 10)
-            timestamp = utc_text(stamp)
             headers = {
-                "X-Lab-Time": timestamp,
+                "X-Lab-Time": utc_text(stamp),
                 "X-Lab-Phase": phase,
                 "X-Lab-Run": run_id,
                 "X-Request-Id": f"{run_id}-{phase}-{i:02d}",
                 "X-Lab-Index": str(i),
             }
-            status = request(os.getenv("GATEWAY_URL", "http://gateway:8080/checkout"), headers)
-            results[status] += 1
-        all_results[phase] = dict(results)
-    print(json.dumps({"run_id": run_id, "traffic_results": all_results}), flush=True)
-    expected = {"baseline": {200: 12}, "incident": {200: 16, 503: 8}, "recovery": {200: 12}}
-    return 0 if all_results == expected else 1
+            status, body = request(os.getenv("TRACKING_URL", "http://tracking-api:8080/track"), headers)
+            counts[f"{status}_{body.get('freshness', 'unknown')}"] += 1
+        results[phase] = dict(counts)
+    print(json.dumps({"run_id": run_id, "traffic_results": results}), flush=True)
+    expected = {
+        "baseline": {"200_fresh": 12},
+        "incident": {"200_fresh": 16, "200_stale": 8},
+        "recovery": {"200_fresh": 12},
+    }
+    return 0 if results == expected else 1
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("role", choices=("gateway", "checkout", "payments", "traffic"))
+    parser.add_argument("role", choices=(*SERVICE_OFFSETS, "traffic"))
     role = parser.parse_args().role
     if role == "traffic":
         return replay()
