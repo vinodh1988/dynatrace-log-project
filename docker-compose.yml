@@ -1,0 +1,48 @@
+name: dynatrace-log-project
+
+x-runtime: &runtime
+  build: .
+  image: dynatrace-log-project:local
+  init: true
+  read_only: true
+  healthcheck:
+    test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=2).close()"]
+    interval: 2s
+    timeout: 3s
+    retries: 15
+  logging:
+    driver: json-file
+    options:
+      max-size: "5m"
+      max-file: "2"
+
+services:
+  payments:
+    <<: *runtime
+    command: ["payments"]
+
+  checkout:
+    <<: *runtime
+    command: ["checkout"]
+    depends_on:
+      payments:
+        condition: service_healthy
+
+  gateway:
+    <<: *runtime
+    command: ["gateway"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      checkout:
+        condition: service_healthy
+
+  traffic:
+    <<: *runtime
+    command: ["traffic"]
+    healthcheck:
+      disable: true
+    profiles: ["exercise"]
+    depends_on:
+      gateway:
+        condition: service_healthy
