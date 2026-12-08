@@ -4,13 +4,17 @@ A parcel-tracking incident exercise for Docker Compose. Requests follow **tracki
 
 ## Run the lab
 
-Requirements are Docker Engine or Docker Desktop with Compose v2. Python 3.12 on the host is needed only for optional log upload.
+Use Docker Desktop or Docker Engine with the Docker Compose CLI plugin. Run the commands from the repository root with `docker compose` (two words). The file uses the Compose Specification, including the top-level `name` and service profiles. Python 3.12 on the host is needed only for optional log upload.
 
 ```bash
+docker compose version
+docker compose -f docker-compose.yml --profile exercise --profile continuous config --quiet
 docker compose up --build --wait
 docker compose run --rm traffic
 docker compose logs --no-color --no-log-prefix carrier-adapter tracking-service tracking-api
 ```
+
+If validation fails, check that you are running the Compose plugin and using the original `docker-compose.yml` from the repository. Remove `--quiet` to also see the resolved configuration after a successful validation.
 
 The traffic command prints a fresh `run_id` and a response summary. It sends 48 HTTP requests through baseline, incident, and recovery. The JSON events have UTC timestamps arranged across three simulated five-minute windows, and each request ID is shared by the three services.
 
