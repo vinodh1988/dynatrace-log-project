@@ -1,0 +1,78 @@
+version: "2.4"
+
+x-http-healthcheck: &http-healthcheck
+  test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=2).close()"]
+  interval: 2s
+  timeout: 3s
+  retries: 15
+
+x-runtime: &runtime
+  build: .
+  image: dynatrace-log-project:local
+  init: true
+  read_only: true
+  environment: &trace-env
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${LAB_OTLP_TRACES_ENDPOINT:-http://otel-collector:4318/v1/traces}
+    OTEL_EXPORTER_OTLP_TRACES_HEADERS: ${LAB_OTLP_TRACES_HEADERS:-}
+  logging:
+    driver: json-file
+    options:
+      max-size: "5m"
+      max-file: "2"
+
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector:0.166.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./otel-collector.yml:/etc/otelcol/config.yaml:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+  carrier-adapter:
+    <<: *runtime
+    command: ["carrier-adapter"]
+    healthcheck: *http-healthcheck
+    depends_on:
+      otel-collector:
+        condition: service_started
+
+  tracking-service:
+    <<: *runtime
+    command: ["tracking-service"]
+    healthcheck: *http-healthcheck
+    depends_on:
+      carrier-adapter:
+        condition: service_healthy
+
+  tracking-api:
+    <<: *runtime
+    command: ["tracking-api"]
+    healthcheck: *http-healthcheck
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      tracking-service:
+        condition: service_healthy
+
+  traffic:
+    <<: *runtime
+    command: ["traffic"]
+    depends_on:
+      tracking-api:
+        condition: service_healthy
+
+  continuous-traffic:
+    <<: *runtime
+    command: ["continuous-traffic"]
+    environment:
+      <<: *trace-env
+      TRAFFIC_INTERVAL_SECONDS: ${TRAFFIC_INTERVAL_SECONDS:-2}
+      TRAFFIC_REQUESTS_PER_PHASE: ${TRAFFIC_REQUESTS_PER_PHASE:-12}
+      TRAFFIC_ROUNDS: ${TRAFFIC_ROUNDS:-0}
+    depends_on:
+      tracking-api:
+        condition: service_healthy

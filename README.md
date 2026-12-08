@@ -20,6 +20,38 @@ The traffic command prints a fresh `run_id` and a response summary. It sends 48 
 
 The public-facing lab service binds to loopback. Its health endpoint is `http://127.0.0.1:8080/health`. Run `docker compose down` after the exercise.
 
+## Run with legacy `docker-compose`
+
+If your machine uses the older standalone command, use `docker-compose.legacy.yml`. It uses Compose file format 2.4 and selects traffic services by name. Run these commands from the repository root.
+
+```bash
+docker-compose --version
+docker-compose -f docker-compose.legacy.yml config -q
+docker-compose -f docker-compose.legacy.yml up -d --build tracking-api
+curl -fsS http://localhost:8080/health
+docker-compose -f docker-compose.legacy.yml run --rm traffic
+```
+
+The health check can take a few seconds after `up`. Retry it until it returns HTTP 200. The one-off traffic run prints a `run_id` for the [log-analysis exercise](LAB.md). To read the service logs, use the same file. For the optional uploader, export raw logs with the second command from Bash:
+
+```bash
+docker-compose -f docker-compose.legacy.yml logs --no-color tracking-api tracking-service carrier-adapter
+for service in tracking-api tracking-service carrier-adapter; do
+  docker logs "$(docker-compose -f docker-compose.legacy.yml ps -q "$service")"
+done > lab-logs.jsonl
+```
+
+For the [recurring incident exercise](ALERTS.md), start the continuous traffic service explicitly:
+
+```bash
+docker-compose -f docker-compose.legacy.yml up -d --build continuous-traffic
+docker-compose -f docker-compose.legacy.yml logs -f continuous-traffic
+```
+
+Stop the lab with `docker-compose -f docker-compose.legacy.yml down`. Specify a service with `up` so only the selected traffic mode starts.
+
+
+
 ## Send a run to Dynatrace (optional)
 
 1. Export the logs from the three services.
