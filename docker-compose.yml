@@ -75,6 +75,7 @@ services:
       TRAFFIC_INTERVAL_SECONDS: ${TRAFFIC_INTERVAL_SECONDS:-2}
       TRAFFIC_REQUESTS_PER_PHASE: ${TRAFFIC_REQUESTS_PER_PHASE:-12}
       TRAFFIC_ROUNDS: ${TRAFFIC_ROUNDS:-0}
+      TRAFFIC_RECOVERY_SECONDS: ${TRAFFIC_RECOVERY_SECONDS:-0}
     depends_on:
       tracking-api:
         condition: service_healthy

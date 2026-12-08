@@ -87,6 +87,12 @@ The service generates one request at a time, cycling through baseline, a stale-d
 
 Logs include `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, and `FATAL`, plus request IDs, trace IDs, span IDs, and durations. The simulated `FATAL` event means the carrier circuit is open. The service remains available for other traffic. See [alert scenarios and DQL](ALERTS.md).
 
+### Produce separate Dynatrace outage problems
+
+For the Parcel Issue Tracker exercise, leave enough quiet time after recovery for the previous problem to close. The hosted tracker lab uses a seven-minute cooldown after each round. The standalone log-analysis lab defaults to zero. To use the hosted cadence on your own system, add `TRAFFIC_RECOVERY_SECONDS=420` to your Compose `.env` file before starting continuous traffic. This works with both Compose files.
+
+The generator emits a `state: cooldown` log between rounds. A single run with `TRAFFIC_ROUNDS=1` exits immediately after completing the recovery phase.
+
 ## View distributed traces
 
 The services propagate W3C trace context. The bundled OpenTelemetry Collector receives OTLP/HTTP and prints spans:

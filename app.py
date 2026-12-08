@@ -228,7 +228,7 @@ def replay():
     return 0 if results == expected else 1
 
 
-def continuously_generate(rounds, requests_per_phase, interval):
+def continuously_generate(rounds, requests_per_phase, interval, recovery_seconds=0):
     completed = 0
     while rounds == 0 or completed < rounds:
         run_id = uuid4().hex[:12]
@@ -240,6 +240,10 @@ def continuously_generate(rounds, requests_per_phase, interval):
                 time.sleep(interval)
             print(json.dumps({"run_id": run_id, "phase": phase, "traffic_results": dict(counts)}), flush=True)
         completed += 1
+        if recovery_seconds and (rounds == 0 or completed < rounds):
+            print(json.dumps({"run_id": run_id, "state": "cooldown",
+                              "recovery_seconds": recovery_seconds}), flush=True)
+            time.sleep(recovery_seconds)
     return 0
 
 
@@ -263,12 +267,15 @@ def main():
             rounds = int(os.getenv("TRAFFIC_ROUNDS", "0"))
             requests = int(os.getenv("TRAFFIC_REQUESTS_PER_PHASE", "12"))
             interval = float(os.getenv("TRAFFIC_INTERVAL_SECONDS", "2"))
+            recovery = int(os.getenv("TRAFFIC_RECOVERY_SECONDS", "0"))
         except ValueError:
             parser.error("Traffic settings must be numeric.")
         if rounds < 0 or not 6 <= requests <= 20 or not 0.2 <= interval <= 60:
             parser.error("Use TRAFFIC_ROUNDS >= 0, 6–20 requests per phase, and a 0.2–60 second interval.")
+        if not 0 <= recovery <= 3600:
+            parser.error("Use TRAFFIC_RECOVERY_SECONDS between 0 and 3600.")
         configure_tracing(role)
-        return continuously_generate(rounds, requests, interval)
+        return continuously_generate(rounds, requests, interval, recovery)
     configure_tracing(role)
     if role == "traffic":
         return replay()
